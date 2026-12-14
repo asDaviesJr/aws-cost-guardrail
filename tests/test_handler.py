@@ -148,3 +148,26 @@ def test_lambda_handler_reads_env_and_account_id(monkeypatch, ce_day_factory):
     _, message, subject, *_ = sent_messages(topic)[0]
     assert "(123456789012): no findings" in subject
     assert "Spend spike: none found" in message
+
+
+@mock_aws
+def test_cost_explorer_error_still_runs_idle_checks():
+    topic = boto3.client("sns", region_name=REGION).create_topic(Name="t")["TopicArn"]
+    boto3.client("ec2", region_name=REGION).create_volume(AvailabilityZone=f"{REGION}a", Size=1)
+    ce = boto3.client("ce", region_name=REGION)
+    stub = Stubber(ce)
+    stub.add_client_error(
+        "get_cost_and_usage",
+        service_error_code="DataUnavailableException",
+        service_message="no data",
+    )
+    stub.activate()
+
+    result = handler.run(Config(sns_topic_arn=topic), clients(ce), today=TODAY)
+
+    assert result["spike"] is None
+    assert "DataUnavailableException" in result["cost_note"]
+    assert len(result["idle_resources"]) == 1
+    _, message, *_ = sent_messages(topic)[0]
+    assert "Spend spike: not checked. Cost data unavailable (DataUnavailableException)" in message
+    assert "Unattached EBS volumes (1)" in message

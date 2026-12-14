@@ -18,3 +18,5 @@ crash.log
 .env.*
 !.env.example
 *.pem
+infra/tfplan
+*.tfplan

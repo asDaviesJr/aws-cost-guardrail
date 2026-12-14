@@ -23,10 +23,17 @@ def build_subject(account_id: str, spike: Spike | None, idle: list[IdleResource]
     return f"AWS Cost Guardrail ({account_id}): {summary}"[:99]
 
 
-def build_message(account_id: str, spike: Spike | None, idle: list[IdleResource]) -> str:
+def build_message(
+    account_id: str,
+    spike: Spike | None,
+    idle: list[IdleResource],
+    cost_note: str | None = None,
+) -> str:
     lines = [f"AWS Cost Guardrail report for account {account_id}", ""]
 
-    if spike:
+    if cost_note:
+        lines += [f"Spend spike: not checked. {cost_note}", ""]
+    elif spike:
         pct = "from $0" if spike.percent is None else f"{spike.percent:.1f}%"
         lines += [
             "Spend spike",

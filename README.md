@@ -77,6 +77,8 @@ sequenceDiagram
 4. It lists idle resources in every region in `scan_regions`.
 5. If it found anything, it sends one message to SNS, and to Slack if a webhook is set. If it found nothing, it sends nothing.
 
+If Cost Explorer returns an error (for example on a new account, where data can take up to 24 hours to appear), the function notes it in the alert and still runs the idle-resource checks.
+
 ### How a spend spike is decided
 
 ```mermaid
@@ -152,6 +154,8 @@ terraform -chdir=infra apply
 
 Then confirm the subscription email that AWS sends. No alerts arrive until you do.
 
+**AWS free plan accounts:** accounts created through the newer AWS sign-up are "projects" with a home region (shown in AWS Settings under Projects). A service control policy denies creating SNS topics and EventBridge rules in any other region, so set `aws_region` and `scan_regions` to the project's home region. The Lambda function still reads Cost Explorer through its us-east-1 endpoint, which works from any region.
+
 Optional Slack alerts: set `enable_slack = true`, apply, then store the webhook URL outside Terraform so it never lands in code or state:
 
 ```bash
@@ -182,9 +186,28 @@ aws lambda invoke --profile personal --function-name cost-guardrail-daily /dev/s
 | `monthly_budget_usd` | `5` | Account budget; emails at 80% actual and 100% forecast |
 | `log_retention_days` | `14` | How long logs are kept |
 
-## Sample alert
+## Real alert
 
-Not yet captured from a real account. The text below was produced by the alert code (`src/guardrail/report.py`) from made-up numbers, to show the format:
+Captured on Dec 14, 2026 (03:19 UTC) from a deployment in a personal AWS account, using `scripts/demo-idle-volume.sh`. The script created a 1 GiB unattached volume, ran the function, and deleted the volume. The account ID is masked, and the SNS unsubscribe footer is left out.
+
+Subject: `AWS Cost Guardrail (XXXXXXXXXXXX): 1 idle resource(s)`
+
+```text
+AWS Cost Guardrail report for account XXXXXXXXXXXX
+
+Spend spike: not checked. Cost data unavailable (DataUnavailableException). Check that Cost Explorer is on.
+
+Unattached EBS volumes (1)
+  [us-east-2] vol-01719fe9436d24fb6: 1 GiB gp3 "guardrail-demo", not attached to any instance
+
+Cost Explorer data can lag by up to 24 hours.
+```
+
+The account was new, so Cost Explorer had no data yet; the function said so and still ran the idle checks.
+
+### Spend-spike format
+
+A spike has not happened in that account, so this example was produced by the alert code (`src/guardrail/report.py`) from made-up numbers:
 
 ```text
 AWS Cost Guardrail report for account 123456789012
