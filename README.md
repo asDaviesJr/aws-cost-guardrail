@@ -14,25 +14,114 @@ Alerts go to email through Amazon SNS, and optionally to a Slack channel through
 
 ```mermaid
 flowchart LR
-    EB["EventBridge rule<br/>daily, 13:00 UTC"] --> L["Lambda (Python 3.13, arm64)<br/>cost-guardrail-daily"]
-    L -->|GetCostAndUsage| CE["Cost Explorer<br/>last 3 complete days, by service"]
-    L -->|DescribeVolumes / Addresses / Instances| EC2["EC2 in each scanned region"]
-    L -->|Publish| SNS["SNS topic"] --> Email["Email"]
-    L -. optional .->|GetParameter| SSM["SSM SecureString<br/>Slack webhook URL"]
-    L -. optional .-> Slack["Slack webhook"]
-    L --> CW["CloudWatch Logs<br/>14-day retention"]
-    B["AWS Budgets<br/>monthly limit"] --> Email
+    TF["Terraform"] ==>|creates and destroys| acct
+
+    subgraph acct["Your AWS account"]
+        direction LR
+        EB["EventBridge rule<br/>daily, 13:00 UTC"] -->|invokes| L["Lambda<br/>Python 3.13, arm64"]
+        L -->|"ce:GetCostAndUsage"| CE[("Cost Explorer<br/>last 3 full days, by service")]
+        L -->|"ec2:Describe*"| EC2[("EC2 inventory<br/>each scanned region")]
+        L -->|"sns:Publish"| SNS["SNS topic<br/>encrypted at rest"]
+        L -.->|"ssm:GetParameter"| SSM["SSM SecureString<br/>Slack webhook URL"]
+        L -->|writes| CW["CloudWatch Logs<br/>14-day retention"]
+        BUD["AWS Budgets<br/>monthly limit"]
+    end
+
+    SNS --> MAIL["Email inbox"]
+    BUD --> MAIL
+    L -.->|"HTTPS POST (optional)"| SLACK["Slack channel"]
+
+    classDef aws fill:#ffe8cc,stroke:#d9822b,color:#1f1f1f
+    classDef data fill:#e3f0ff,stroke:#3b78c2,color:#1f1f1f
+    classDef out fill:#e6f4ea,stroke:#3c8d4f,color:#1f1f1f
+    classDef iac fill:#efe6ff,stroke:#7a52c7,color:#1f1f1f
+    class EB,L,SNS,SSM,CW,BUD aws
+    class CE,EC2 data
+    class MAIL,SLACK out
+    class TF iac
 ```
 
-How a run works:
+Solid lines run every day. Dotted lines are used only when Slack is turned on.
+
+### One daily run
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant EB as EventBridge
+    participant L as Lambda
+    participant CE as Cost Explorer
+    participant EC2 as EC2 (each region)
+    participant N as SNS and Slack
+
+    EB->>L: Scheduled event, once a day
+    L->>CE: GetCostAndUsage (last 3 days, daily, by service)
+    CE-->>L: Daily totals per service
+    L->>L: Compare the last full day with the day before
+    loop Each region in scan_regions
+        L->>EC2: DescribeVolumes (status = available)
+        L->>EC2: DescribeAddresses
+        L->>EC2: DescribeInstances (state = stopped)
+        EC2-->>L: Matching resources
+    end
+    alt Spike or idle resources found
+        L->>N: One alert with every finding
+    else Nothing found
+        L->>L: Write a summary line to the log only
+    end
+```
 
 1. EventBridge invokes the function once a day.
 2. The function reads the last three complete days of unblended cost from Cost Explorer, grouped by service. Today is skipped because its data is partial.
-3. It compares the last complete day with the day before. A spike needs both a percent increase and a dollar increase, so a near-zero account does not alert on a few cents.
+3. It compares the last complete day with the day before (see the next diagram).
 4. It lists idle resources in every region in `scan_regions`.
-5. If it found anything, it sends one message to SNS, and to Slack if a webhook is set. If it found nothing, it sends nothing and only writes a log line.
+5. If it found anything, it sends one message to SNS, and to Slack if a webhook is set. If it found nothing, it sends nothing.
 
-The function's IAM role can only read costs and EC2 inventory, write its own logs, publish to its own topic, and read its own Slack parameter. It cannot change or delete anything.
+### How a spend spike is decided
+
+```mermaid
+flowchart TD
+    A["Totals for the last two complete days"] --> B{"Increase of at least<br/>spike_min_usd? (default $1)"}
+    B -- No --> N["No spike"]
+    B -- Yes --> C{"Was the earlier day $0?"}
+    C -- Yes --> S1["Spike, reported as 'from $0'"]
+    C -- No --> D{"Increase of at least<br/>spike_percent? (default 50%)"}
+    D -- No --> N
+    D -- Yes --> S2["Spike, listed with the 5 services<br/>that grew the most"]
+
+    classDef yes fill:#fde2e1,stroke:#c0392b,color:#1f1f1f
+    classDef no fill:#e6f4ea,stroke:#3c8d4f,color:#1f1f1f
+    class S1,S2 yes
+    class N no
+```
+
+Both thresholds must be met, so an account that goes from $0.10 to $0.90 a day (+800%, but only $0.80) does not alert, and neither does one that goes from $100 to $120 (+$20, but only 20%).
+
+### What counts as idle
+
+| Resource | Rule | Why it costs money |
+| --- | --- | --- |
+| EBS volume | Status is `available` (attached to nothing) | Volumes bill for their size whether or not anything uses them |
+| Elastic IP | No association, instance or network interface | Public IPv4 addresses bill by the hour |
+| EC2 instance | State is `stopped` and it still holds EBS volumes | A stopped instance stops compute charges, but its volumes keep billing |
+
+### What the function is allowed to do
+
+```mermaid
+flowchart LR
+    R(["Lambda IAM role"]) -->|read only| A["Cost Explorer reads<br/>EC2 Describe calls"]
+    R -->|its own log group only| B["CloudWatch Logs"]
+    R -->|its own topic only| C["SNS Publish"]
+    R -->|its own parameter only| D["SSM GetParameter"]
+    R -. "no permission" .-x E["Create, change or delete<br/>any resource"]
+
+    classDef allow fill:#e6f4ea,stroke:#3c8d4f,color:#1f1f1f
+    classDef deny fill:#fde2e1,stroke:#c0392b,color:#1f1f1f
+    class A,B,C,D allow
+    class E deny
+```
+
+The role can read costs and EC2 inventory, write its own logs, publish to its own topic and read its own Slack parameter. It cannot change or delete anything, so a bug in the function cannot damage the account.
 
 ## What it costs to run
 
@@ -124,6 +213,23 @@ python3.13 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 The tests never reach AWS: they set fake credentials and clear `AWS_PROFILE` before anything runs.
 
 CI (`.github/workflows/ci.yml`) runs on every push and pull request and once a week:
+
+```mermaid
+flowchart LR
+    P["Push, pull request<br/>or weekly schedule"] --> J1 & J2 & J3 & J4 & J5
+    J1["ruff lint and format<br/>pytest, 90% coverage floor"]
+    J2["terraform fmt<br/>terraform validate"]
+    J3["Semgrep<br/>Python, Terraform, secrets rules"]
+    J4["Trivy<br/>dependencies, IaC, secrets"]
+    J5["gitleaks<br/>full git history"]
+    J1 & J2 & J3 & J4 & J5 --> R{"All five pass?"}
+    R -- Yes --> G["Green check"]
+    R -- No --> F["Red check, with the finding in the job log"]
+
+    classDef job fill:#e3f0ff,stroke:#3b78c2,color:#1f1f1f
+    class J1,J2,J3,J4,J5 job
+```
+
 
 - ruff lint and format check, pytest with a 90% coverage floor
 - `terraform fmt -check` and `terraform validate`
