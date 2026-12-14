@@ -1,0 +1,21 @@
+[project]
+name = "aws-cost-guardrail"
+version = "0.1.0"
+description = "Daily AWS spend-spike and idle-resource alerts, run on AWS Lambda."
+requires-python = ">=3.13"
+dependencies = []  # boto3 is provided by the Lambda runtime
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "--cov=guardrail --cov-report=term-missing --cov-fail-under=90"
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "S105", "S106"]

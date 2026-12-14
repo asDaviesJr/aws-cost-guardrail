@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Local secret scan before every commit. Install with: ./scripts/install-hooks.sh
+set -euo pipefail
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks git --staged --redact --no-banner
+elif command -v trivy >/dev/null 2>&1; then
+  files=$(git diff --cached --name-only --diff-filter=ACM)
+  [ -z "$files" ] && exit 0
+  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+  git checkout-index --prefix="$tmp/" $files
+  trivy fs --scanners secret --exit-code 1 --quiet "$tmp"
+else
+  echo "Install gitleaks or trivy to scan commits for secrets." >&2
+  exit 1
+fi

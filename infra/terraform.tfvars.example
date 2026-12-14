@@ -1,0 +1,6 @@
+# Copy to terraform.tfvars (git-ignored) and fill in.
+aws_profile        = "personal"
+alert_email        = "you@example.com"
+scan_regions       = ["us-east-1"]
+monthly_budget_usd = 5
+enable_slack       = false
